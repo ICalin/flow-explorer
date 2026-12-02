@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run the flow CLI from a checkout of this project. Python stdlib only, no install.
+set -e
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/cli" exec python3 -m flow_explorer "$@"

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run all tests.
+set -e
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$HERE/cli"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/cli" python3 -m unittest discover -s tests "$@"
+cd "$HERE"
+node --experimental-strip-types --no-warnings --test widen-patch.test.ts
