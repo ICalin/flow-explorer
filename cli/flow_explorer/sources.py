@@ -173,15 +173,78 @@ def _default_base(root: Path) -> str:
     raise FlowError("Could not find a base branch. Pass one with --base.")
 
 
+def _upstream(root: Path) -> str | None:
+    result = _git(
+        root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _own_upstream(root: Path, branch: str) -> str | None:
+    """The branch's own pushed copy. A branch can track the one it is stacked on instead."""
+    upstream = _upstream(root)
+    return upstream if upstream and upstream.rsplit("/", 1)[-1] == branch else None
+
+
+def _branch_below(root: Path, branch: str, main_ref: str) -> str | None:
+    """The branch this one is stacked on: the nearest branch below it that main lacks.
+
+    Comparing a stacked branch with main would show the lower branch's work as its own.
+    """
+    upstream = _upstream(root)
+    # A branch made to track another one says which branch it is stacked on.
+    if upstream and upstream != _own_upstream(root, branch) and not _merged(root, upstream, main_ref):
+        return upstream
+    head = _git_out(root, "rev-parse", "HEAD")
+    # Name, commit, and the branch it tracks, which is often empty.
+    refs = [
+        (line.split(" ") + [""])[:3]
+        for line in _git_out(
+            root,
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname) %(upstream:short)",
+            "--merged=HEAD",
+            f"--no-merged={main_ref}",
+            "refs/heads",
+            "refs/remotes/origin",
+        ).splitlines()
+    ]
+    own = {branch, f"origin/{branch}", _own_upstream(root, branch)}
+    # Branches stacked on this one, which can sit at the same commit before their own work.
+    above = {name for name, _, tracks in refs if tracks in own}
+    above |= {f"origin/{name}" for name in above}
+    best: tuple[int, bool, str] | None = None
+    for name, sha, _ in refs:
+        if name in own or name in above or name.endswith("/HEAD"):
+            continue
+        # With no branch checked out, a branch at this very commit is likely this work itself.
+        # On a named branch, it is the one below, before anything was committed on top.
+        if sha == head and branch == "HEAD":
+            continue
+        distance = int(_git_out(root, "rev-list", "--count", f"{sha}..HEAD"))
+        # On a tie the pushed copy wins, since that is what a PR on GitHub compares with.
+        candidate = (distance, not name.startswith("origin/"), name)
+        best = min(best, candidate) if best else candidate
+    return best[2] if best else None
+
+
+def _merged(root: Path, ref: str, into: str) -> bool:
+    return _git(root, "merge-base", "--is-ancestor", ref, into, check=False).returncode == 0
+
+
 def local_source(path: str, base: str | None) -> Source:
     start = Path(path).expanduser().resolve()
     result = _git(start, "rev-parse", "--show-toplevel", check=False)
     if result.returncode != 0:
         raise FlowError(f"{start} is not inside a git repository.")
     root = Path(result.stdout.strip())
-    base_ref = base or _default_base(root)
-    base_sha = _git_out(root, "merge-base", base_ref, "HEAD")
     branch = _git_out(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if base:
+        base_ref = base
+    else:
+        main_ref = _default_base(root)
+        base_ref = _branch_below(root, branch, main_ref) or main_ref
+    base_sha = _git_out(root, "merge-base", base_ref, "HEAD")
     changed, removed = _parse_name_status(
         _git_out(root, "diff", "--name-status", "-M", "-z", base_sha)
     )
@@ -190,7 +253,7 @@ def local_source(path: str, base: str | None) -> Source:
         changed[file] = None
     tracked = _git_out(root, "ls-files", "-z")
     files = (set(filter(None, tracked.split("\0"))) | set(changed)) - removed
-    pushed_ref, pushed_sha, since_push = _pushed_state(root, branch, untracked)
+    pushed_ref, pushed_sha, since_push = _pushed_state(root, branch, base_ref, untracked)
     return Source(
         label=f"{root.name} @ {branch}",
         kind="local",
@@ -210,14 +273,14 @@ def local_source(path: str, base: str | None) -> Source:
 
 
 def _pushed_state(
-    root: Path, branch: str, untracked: str
+    root: Path, branch: str, base_ref: str, untracked: str
 ) -> tuple[str | None, str | None, dict[str, str]]:
     """The branch's copy on GitHub, as last fetched, and the files that differ from it."""
-    upstream = _git(
-        root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False
-    )
-    candidates = [upstream.stdout.strip()] if upstream.returncode == 0 else []
-    candidates.append(f"origin/{branch}")
+    upstream = _own_upstream(root, branch)
+    candidates = [upstream] if upstream else []
+    # With no branch checked out, "origin/HEAD" would be the default branch.
+    if branch != "HEAD":
+        candidates.append(f"origin/{branch}")
     ref = next(
         (
             name
@@ -229,6 +292,9 @@ def _pushed_state(
     if ref is None:
         return None, None, {}
     sha = _git_out(root, "rev-parse", ref)
+    # A branch that tracks the base has no copy of its own, so nothing of it is pushed.
+    if _merged(root, sha, base_ref):
+        return None, None, {}
     changed, removed = _parse_name_status(
         _git_out(root, "diff", "--name-status", "-M", "-z", sha)
     )

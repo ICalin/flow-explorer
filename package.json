@@ -2,13 +2,24 @@
   "name": "bb-plugin-flow-explorer",
   "version": "0.1.0",
   "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "bb-plugin",
+    "code-review",
+    "pull-requests",
+    "call-graph",
+    "diff",
+    "github",
+    "python",
+    "typescript"
+  ],
   "engines": {
     "bb": ">=0.47",
     "bbPluginSdk": ">=0.6.79"
   },
   "bb": {
     "name": "Flow Explorer",
-    "description": "See what a PR or a local change touched, as a call tree you can click through.",
+    "description": "Review a PR or local change as a call tree: read each function's diff, ask an agent about it, and comment on GitHub.",
     "branding": {
       "icon": "./assets/icon.svg",
       "experimental_icons": {
@@ -19,6 +30,13 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "code-and-reviews",
+    "screenshots": [
+      "./screenshots/call-tree.png",
+      "./screenshots/ask-agent.png"
+    ]
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.3.0",

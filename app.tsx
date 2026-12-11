@@ -2094,8 +2094,6 @@ function FlowPage({ subPath }: { subPath: string }) {
                     only new
                   </label>
                 </span>
-              ) : graph.source.kind === "local" ? (
-                <span>not pushed yet, so all of it is new</span>
               ) : null}
               <label className="flex cursor-pointer select-none items-center gap-1">
                 <input

@@ -1022,6 +1022,104 @@ class NewSincePush(RepoCase):
         self.assertIsNone(graph["source"]["pushed"])
         self.assertFalse(any(node["new"] for node in graph["nodes"].values()))
 
+    def assert_nothing_pushed(self) -> None:
+        self.write("pkg/fresh.py", "def fresh():\n    return 3\n")
+        graph = self.graph(include_files=True)
+        self.assertIsNone(graph["source"]["pushed"])
+        self.assertFalse(any(node["new"] for node in graph["nodes"].values()))
+
+    def test_no_branch_checked_out_marks_nothing(self) -> None:
+        git(self.repo, "remote", "set-head", "origin", "main")
+        git(self.repo, "checkout", "-q", "--detach", "main")
+        self.assert_nothing_pushed()
+
+    def test_a_branch_tracking_the_base_marks_nothing(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "other", "--track", "origin/main")
+        self.assert_nothing_pushed()
+
+    def test_an_amended_branch_is_still_a_pushed_one(self) -> None:
+        self.write("pkg/helpers.py", BASE_HELPERS.replace("return 1", "return 12"))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--amend", "--no-edit")
+        graph = self.graph(include_files=True)
+        self.assertEqual(graph["source"]["pushed"]["ref"], "origin/feature")
+
+
+class StackedBranches(RepoCase):
+    """A branch built on another branch is compared with that branch, not with main."""
+
+    SPEC = "class Spec:\n    name: str = ''\n    size: int = 0\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        remote = self.tmp / "remote.git"
+        git(self.tmp, "init", "-q", "--bare", str(remote))
+        git(self.repo, "remote", "add", "origin", str(remote))
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "checkout", "-q", "-b", "pr1")
+        self.write("pkg/spec.py", self.SPEC)
+        self.commit("pr1 adds Spec")
+
+    def stack_pr2(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "pr2")
+        self.write("pkg/spec.py", self.SPEC + "    flag: bool = False\n")
+        self.commit("pr2 adds a field")
+
+    def source(self):
+        return local_source(str(self.repo), None)
+
+    def test_a_stacked_branch_is_compared_with_the_branch_below(self) -> None:
+        git(self.repo, "push", "-q", "origin", "pr1")
+        self.stack_pr2()
+        self.assertTrue(self.source().base_label.startswith("origin/pr1 "))
+        spec = build_graph(self.source())["nodes"]["pkg/spec.py::Spec"]
+        self.assertEqual((spec["status"], spec["added"], spec["removed"]), ("changed", 1, 0))
+
+    def test_the_branch_below_may_be_local_only(self) -> None:
+        self.stack_pr2()
+        self.assertTrue(self.source().base_label.startswith("pr1 "))
+
+    def test_a_branch_on_main_is_compared_with_main(self) -> None:
+        self.assertTrue(self.source().base_label.startswith("origin/main "))
+
+    def test_its_own_pushed_copy_is_not_the_branch_below(self) -> None:
+        git(self.repo, "push", "-q", "-u", "origin", "pr1")
+        self.write("pkg/more.py", "def more():\n    return 1\n")
+        self.commit("pr1 continues")
+        self.assertTrue(self.source().base_label.startswith("origin/main "))
+
+    def test_a_branch_tracking_the_branch_below_compares_with_it(self) -> None:
+        git(self.repo, "push", "-q", "origin", "pr1")
+        git(self.repo, "checkout", "-q", "-b", "pr2", "--track", "origin/pr1")
+        self.write("pkg/spec.py", self.SPEC + "    flag: bool = False\n")
+        self.commit("pr2 adds a field")
+        graph = build_graph(self.source())
+        self.assertTrue(graph["source"]["base"].startswith("origin/pr1 "))
+        # PR 1 is not this branch's pushed copy, so nothing is "new since push".
+        self.assertIsNone(graph["source"]["pushed"])
+
+    def test_a_new_branch_with_only_uncommitted_work_compares_with_the_one_below(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "pr2")
+        self.write("pkg/spec.py", self.SPEC + "    flag: bool = False\n")
+        spec = build_graph(self.source())["nodes"]["pkg/spec.py::Spec"]
+        self.assertEqual((spec["status"], spec["added"]), ("changed", 1))
+
+    def test_no_branch_checked_out_on_a_branch_tip_keeps_main(self) -> None:
+        git(self.repo, "checkout", "-q", "--detach", "pr1")
+        self.assertTrue(self.source().base_label.startswith("origin/main "))
+
+    def test_the_branch_above_at_the_same_commit_is_not_the_one_below(self) -> None:
+        git(self.repo, "push", "-q", "-u", "origin", "pr1")
+        git(self.repo, "branch", "-q", "--track", "pr2", "origin/pr1")
+        self.write("pkg/spec.py", self.SPEC + "    more: int = 1\n")
+        graph = build_graph(self.source())
+        self.assertTrue(graph["source"]["base"].startswith("origin/main "))
+        self.assertEqual(graph["source"]["pushed"]["ref"], "origin/pr1")
+
+    def test_a_given_base_wins(self) -> None:
+        self.stack_pr2()
+        self.assertTrue(local_source(str(self.repo), "main").base_label.startswith("main "))
+
 
 class Decisions(unittest.TestCase):
     def test_python_counts_branches_not_words_in_strings(self) -> None:
